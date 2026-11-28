@@ -338,11 +338,39 @@
         <textarea id="pasteInput" rows="8" placeholder="Paste your WhatsApp chat export here..."></textarea>
       </div>
 
-      <div style="margin-top: 16px;">
+      <div style="margin-top: 16px; display: flex; gap: 10px; flex-wrap: wrap; align-items: center;">
         <button type="button" class="btn" id="summarizeBtn">Generate Summary</button>
+        <button type="button" class="btn btn-secondary" id="extractSalesBtn">Extract Sales Insights JSON</button>
+      </div>
+
+      <div id="salesCompanyRow" class="row" style="margin-top: 14px; margin-bottom: 0;">
+        <div>
+          <label for="salesCompany">Company for Sales Insights Export</label>
+          <select id="salesCompany">
+            <option value="company_a">Company A</option>
+            <option value="company_b">Company B</option>
+            <option value="company_c">Company C</option>
+            <option value="company_d">Company D</option>
+          </select>
+        </div>
+        <div>
+          <label for="salesDefaultDate">Fallback Date (if messages have no date)</label>
+          <input type="text" id="salesDefaultDate" value="2026-11-28" placeholder="YYYY-MM-DD" />
+        </div>
       </div>
 
       <div class="error-box" id="errorBox"></div>
+    </div>
+
+    <div class="card" id="salesCard" style="display: none;">
+      <div class="output-header">
+        <strong style="font-size: 1.1rem;">Sales Insights Export (<span id="salesCount">0</span> entries)</strong>
+        <div class="output-actions">
+          <button type="button" class="btn btn-secondary" id="copySalesJsonBtn">Copy JSON</button>
+          <button type="button" class="btn" id="downloadSalesJsonBtn">Download entries.json</button>
+        </div>
+      </div>
+      <div id="salesPreview" style="overflow-x: auto;"></div>
     </div>
 
     <div class="card" id="outputCard" style="display: none;">
@@ -662,6 +690,156 @@ Translate any Roman Urdu/Hindi into clear English while preserving exact names, 
     function hideError() {
       errorBox.style.display = 'none';
     }
+
+    // --- Sales Insights WhatsApp Format Extractor & JSON Exporter ---
+    let lastSalesEntries = [];
+
+    async function loadSalesCompanies() {
+      try {
+        const res = await fetch('https://nam-group-sales-insights.handsongames786110.workers.dev/data/reference.json');
+        if (!res.ok) return;
+        const ref = await res.json();
+        if (Array.isArray(ref.companies) && ref.companies.length > 0) {
+          const sel = document.getElementById('salesCompany');
+          sel.innerHTML = ref.companies
+            .map(c => `<option value="${c.id}">${c.name}</option>`)
+            .join('');
+        }
+      } catch (_) {}
+    }
+    loadSalesCompanies();
+
+    function extractMoney(text, regex) {
+      const m = text.match(regex);
+      if (!m) return null;
+      return parseFloat(m[1].replace(/,/g, ''));
+    }
+
+    function formatIsoDate(dt) {
+      const y = dt.getFullYear();
+      const m = String(dt.getMonth() + 1).padStart(2, '0');
+      const d = String(dt.getDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    }
+
+    function extractSalesEntries(chatText, companyId, fallbackDate) {
+      const lines = chatText.split(/\r?\n/);
+      // Split chat into message blocks starting with a WhatsApp timestamp, or treat whole text as one block
+      const blocks = [];
+      let currentDate = fallbackDate;
+      let currentLines = [];
+
+      for (const line of lines) {
+        const dt = parseDateFromLine(line);
+        if (dt && !isNaN(dt.getTime())) {
+          if (currentLines.length > 0) {
+            blocks.push({ date: currentDate, text: currentLines.join('\n') });
+          }
+          currentDate = formatIsoDate(dt);
+          currentLines = [line];
+        } else {
+          currentLines.push(line);
+        }
+      }
+      if (currentLines.length > 0) {
+        blocks.push({ date: currentDate, text: currentLines.join('\n') });
+      }
+
+      const byId = new Map();
+      for (const b of blocks) {
+        const spend = extractMoney(b.text, /Campaign\s*:\s*\$?\s*([\d,]+(?:\.\d+)?)/i);
+        const admob = extractMoney(b.text, /AdMob(?:\s+Revenue)?\s*:\s*\$?\s*([\d,]+(?:\.\d+)?)/i);
+        const inapp = extractMoney(b.text, /In-?app(?:\s+Revenue)?\s*:\s*\$?\s*([\d,]+(?:\.\d+)?)/i);
+        const subs = extractMoney(b.text, /Subscription(?:\s+Revenue)?\s*:\s*\$?\s*([\d,]+(?:\.\d+)?)/i);
+        const churn = extractMoney(b.text, /Churn(?:\s*\(refunds\))?\s*:\s*\$?\s*([\d,]+(?:\.\d+)?)/i);
+
+        // Require at least Campaign or AdMob or In-app to treat as a Sales entry block
+        if (spend === null && admob === null && inapp === null) continue;
+
+        const id = `${b.date}_${companyId}_company`;
+        byId.set(id, {
+          id,
+          date: b.date,
+          companyId,
+          accountId: `${companyId}_account`,
+          marketerId: 'admin',
+          projectId: `${companyId}_company`,
+          spending: spend ?? 0,
+          admobRevenue: admob ?? 0,
+          inappRevenue: inapp ?? 0,
+          subscriptionRevenue: subs ?? 0,
+          churn: churn ?? 0,
+          enteredBy: 'whatsapp_export',
+          updatedAt: new Date().toISOString()
+        });
+      }
+      return Array.from(byId.values()).sort((a, b) => a.date.localeCompare(b.date));
+    }
+
+    document.getElementById('extractSalesBtn').addEventListener('click', () => {
+      hideError();
+      const chatText = activeMode === 'file' ? loadedChatText : pasteInput.value.trim();
+      if (!chatText) {
+        return showError('Please upload a chat file or paste chat text first.');
+      }
+      const companyId = document.getElementById('salesCompany').value || 'company_a';
+      const fallbackDate = document.getElementById('salesDefaultDate').value.trim() || '2026-11-28';
+      lastSalesEntries = extractSalesEntries(chatText, companyId, fallbackDate);
+
+      if (lastSalesEntries.length === 0) {
+        return showError('No matching entries found. Expected lines like "Campaign: $272", "AdMob Revenue: $103.54", "In-app Revenue: $669.81".');
+      }
+
+      document.getElementById('salesCount').textContent = String(lastSalesEntries.length);
+      const rowsHtml = lastSalesEntries.map(e => {
+        const rev = e.admobRevenue + e.inappRevenue + e.subscriptionRevenue;
+        const profit = rev - e.spending - e.churn;
+        return `<tr>
+          <td style="padding:8px;border-bottom:1px solid #1f2937;">${e.date}</td>
+          <td style="padding:8px;border-bottom:1px solid #1f2937;">$${e.spending.toFixed(2)}</td>
+          <td style="padding:8px;border-bottom:1px solid #1f2937;">$${e.admobRevenue.toFixed(2)}</td>
+          <td style="padding:8px;border-bottom:1px solid #1f2937;">$${e.inappRevenue.toFixed(2)}</td>
+          <td style="padding:8px;border-bottom:1px solid #1f2937;">$${e.subscriptionRevenue.toFixed(2)}</td>
+          <td style="padding:8px;border-bottom:1px solid #1f2937;">$${e.churn.toFixed(2)}</td>
+          <td style="padding:8px;border-bottom:1px solid #1f2937;color:#10b981;font-weight:700;">$${profit.toFixed(2)}</td>
+        </tr>`;
+      }).join('');
+
+      document.getElementById('salesPreview').innerHTML = `
+        <table style="width:100%;border-collapse:collapse;font-size:0.88rem;text-align:left;">
+          <thead>
+            <tr style="color:#9ca3af;border-bottom:1px solid #334155;">
+              <th style="padding:8px;">Date</th>
+              <th style="padding:8px;">Campaign</th>
+              <th style="padding:8px;">AdMob</th>
+              <th style="padding:8px;">In-app</th>
+              <th style="padding:8px;">Subs</th>
+              <th style="padding:8px;">Churn</th>
+              <th style="padding:8px;">Profit</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      `;
+      const salesCard = document.getElementById('salesCard');
+      salesCard.style.display = 'block';
+      salesCard.scrollIntoView({ behavior: 'smooth' });
+    });
+
+    document.getElementById('copySalesJsonBtn').addEventListener('click', async () => {
+      await navigator.clipboard.writeText(JSON.stringify(lastSalesEntries, null, 2));
+      const btn = document.getElementById('copySalesJsonBtn');
+      btn.textContent = 'Copied!';
+      setTimeout(() => (btn.textContent = 'Copy JSON'), 1500);
+    });
+
+    document.getElementById('downloadSalesJsonBtn').addEventListener('click', () => {
+      const blob = new Blob([JSON.stringify(lastSalesEntries, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `${loadedFileName}-sales-entries.json`;
+      a.click();
+    });
   </script>
 </body>
 </html>
