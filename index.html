@@ -340,23 +340,7 @@
 
       <div style="margin-top: 16px; display: flex; gap: 10px; flex-wrap: wrap; align-items: center;">
         <button type="button" class="btn" id="summarizeBtn">Generate Summary</button>
-        <button type="button" class="btn btn-secondary" id="extractSalesBtn">Extract Sales Insights JSON</button>
-      </div>
-
-      <div id="salesCompanyRow" class="row" style="margin-top: 14px; margin-bottom: 0;">
-        <div>
-          <label for="salesCompany">Company for Sales Insights Export</label>
-          <select id="salesCompany">
-            <option value="company_a">Company A</option>
-            <option value="company_b">Company B</option>
-            <option value="company_c">Company C</option>
-            <option value="company_d">Company D</option>
-          </select>
-        </div>
-        <div>
-          <label for="salesDefaultDate">Fallback Date (if messages have no date)</label>
-          <input type="text" id="salesDefaultDate" value="2026-11-28" placeholder="YYYY-MM-DD" />
-        </div>
+        <button type="button" class="btn btn-secondary" id="extractSalesBtn">Extract Revenue JSON</button>
       </div>
 
       <div class="error-box" id="errorBox"></div>
@@ -691,23 +675,8 @@ Translate any Roman Urdu/Hindi into clear English while preserving exact names, 
       errorBox.style.display = 'none';
     }
 
-    // --- Sales Insights WhatsApp Format Extractor & JSON Exporter ---
+    // --- Revenue Data Extractor & JSON Exporter ---
     let lastSalesEntries = [];
-
-    async function loadSalesCompanies() {
-      try {
-        const res = await fetch('https://nam-group-sales-insights.handsongames786110.workers.dev/data/reference.json');
-        if (!res.ok) return;
-        const ref = await res.json();
-        if (Array.isArray(ref.companies) && ref.companies.length > 0) {
-          const sel = document.getElementById('salesCompany');
-          sel.innerHTML = ref.companies
-            .map(c => `<option value="${c.id}">${c.name}</option>`)
-            .join('');
-        }
-      } catch (_) {}
-    }
-    loadSalesCompanies();
 
     function extractMoney(text, regex) {
       const m = text.match(regex);
@@ -722,11 +691,10 @@ Translate any Roman Urdu/Hindi into clear English while preserving exact names, 
       return `${y}-${m}-${d}`;
     }
 
-    function extractSalesEntries(chatText, companyId, fallbackDate) {
+    function extractSalesEntries(chatText) {
       const lines = chatText.split(/\r?\n/);
-      // Split chat into message blocks starting with a WhatsApp timestamp, or treat whole text as one block
       const blocks = [];
-      let currentDate = fallbackDate;
+      let currentDate = formatIsoDate(new Date());
       let currentLines = [];
 
       for (const line of lines) {
@@ -745,25 +713,30 @@ Translate any Roman Urdu/Hindi into clear English while preserving exact names, 
         blocks.push({ date: currentDate, text: currentLines.join('\n') });
       }
 
-      const byId = new Map();
+      const byDate = new Map();
       for (const b of blocks) {
-        const spend = extractMoney(b.text, /Campaign\s*:\s*\$?\s*([\d,]+(?:\.\d+)?)/i);
-        const admob = extractMoney(b.text, /AdMob(?:\s+Revenue)?\s*:\s*\$?\s*([\d,]+(?:\.\d+)?)/i);
-        const inapp = extractMoney(b.text, /In-?app(?:\s+Revenue)?\s*:\s*\$?\s*([\d,]+(?:\.\d+)?)/i);
-        const subs = extractMoney(b.text, /Subscription(?:\s+Revenue)?\s*:\s*\$?\s*([\d,]+(?:\.\d+)?)/i);
-        const churn = extractMoney(b.text, /Churn(?:\s*\(refunds\))?\s*:\s*\$?\s*([\d,]+(?:\.\d+)?)/i);
+        const spend = extractMoney(b.text, /(?:Total\s+)?(?:Campaign|Spending|Spend)(?:\s+Spend(?:ing)?)?\s*:\s*\$?\s*([\d,]+(?:\.\d+)?)/i);
+        const admob = extractMoney(b.text, /(?:Total\s+)?AdMob(?:\s+Revenue)?\s*:\s*\$?\s*([\d,]+(?:\.\d+)?)/i);
+        const inapp = extractMoney(b.text, /(?:Total\s+)?In-?apps?(?:\s+Revenue)?\s*:\s*\$?\s*([\d,]+(?:\.\d+)?)/i);
+        const subs = extractMoney(b.text, /(?:Total\s+)?Subscriptions?(?:\s+Revenue)?\s*:\s*\$?\s*([\d,]+(?:\.\d+)?)/i);
+        let churn = extractMoney(b.text, /(?:Total\s+)?(?:Churn|Refunds?)(?:\s*\(refunds\))?\s*:\s*-?\s*\$?\s*-?\s*([\d,]+(?:\.\d+)?)/i);
+        const totalProfit = extractMoney(b.text, /Total\s+Profit\s*:\s*-?\s*\$?\s*([\d,]+(?:\.\d+)?)/i);
 
-        // Require at least Campaign or AdMob or In-app to treat as a Sales entry block
         if (spend === null && admob === null && inapp === null) continue;
 
-        const id = `${b.date}_${companyId}_company`;
-        byId.set(id, {
-          id,
+        const rev = (admob ?? 0) + (inapp ?? 0) + (subs ?? 0);
+        if (churn === null && totalProfit !== null) {
+          const implied = +(rev - (spend ?? 0) - totalProfit).toFixed(2);
+          if (implied > 0.009) churn = implied;
+        }
+
+        byDate.set(b.date, {
+          id: `${b.date}_company_company`,
           date: b.date,
-          companyId,
-          accountId: `${companyId}_account`,
+          companyId: 'company_1',
+          accountId: 'company_1_account',
           marketerId: 'admin',
-          projectId: `${companyId}_company`,
+          projectId: 'company_1_company',
           spending: spend ?? 0,
           admobRevenue: admob ?? 0,
           inappRevenue: inapp ?? 0,
@@ -773,7 +746,7 @@ Translate any Roman Urdu/Hindi into clear English while preserving exact names, 
           updatedAt: new Date().toISOString()
         });
       }
-      return Array.from(byId.values()).sort((a, b) => a.date.localeCompare(b.date));
+      return Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
     }
 
     document.getElementById('extractSalesBtn').addEventListener('click', () => {
@@ -782,9 +755,7 @@ Translate any Roman Urdu/Hindi into clear English while preserving exact names, 
       if (!chatText) {
         return showError('Please upload a chat file or paste chat text first.');
       }
-      const companyId = document.getElementById('salesCompany').value || 'company_a';
-      const fallbackDate = document.getElementById('salesDefaultDate').value.trim() || '2026-11-28';
-      lastSalesEntries = extractSalesEntries(chatText, companyId, fallbackDate);
+      lastSalesEntries = extractSalesEntries(chatText);
 
       if (lastSalesEntries.length === 0) {
         return showError('No matching entries found. Expected lines like "Campaign: $272", "AdMob Revenue: $103.54", "In-app Revenue: $669.81".');
