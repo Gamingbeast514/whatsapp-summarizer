@@ -348,8 +348,16 @@
 
     <div class="card" id="salesCard" style="display: none;">
       <div class="output-header">
-        <strong style="font-size: 1.1rem;">Sales Insights Export (<span id="salesCount">0</span> entries)</strong>
-        <div class="output-actions">
+        <div>
+          <strong style="font-size: 1.1rem;">Sales Insights Export (<span id="salesCount">0</span> entries)</strong>
+          <div id="fxRateInfo" style="font-size:0.8rem;color:#9ca3af;margin-top:4px;">Live rate: 1 USD = 1.4000 CAD</div>
+        </div>
+        <div class="output-actions" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <select id="salesViewCurrency" style="background:#0f172a;color:#f8fafc;border:1px solid #334155;border-radius:8px;padding:7px 10px;font-size:0.85rem;">
+            <option value="NATIVE">Native (CA$ / USD)</option>
+            <option value="USD">Convert All → USD ($)</option>
+            <option value="CAD">Convert All → CAD (CA$)</option>
+          </select>
           <button type="button" class="btn btn-secondary" id="copySalesJsonBtn">Copy JSON</button>
           <button type="button" class="btn" id="downloadSalesJsonBtn">Download entries.json</button>
         </div>
@@ -714,14 +722,59 @@ Translate any Roman Urdu/Hindi into clear English while preserving exact names, 
         blocks.push({ date: currentDate, text: currentLines.join('\n') });
       }
 
+      let usdToCadRate = 1.40;
+      (async () => {
+        try {
+          const fxRes = await fetch('https://open.er-api.com/v6/latest/USD');
+          if (fxRes.ok) {
+            const fx = await fxRes.json();
+            if (fx && fx.rates && typeof fx.rates.CAD === 'number') {
+              usdToCadRate = fx.rates.CAD;
+              const info = document.getElementById('fxRateInfo');
+              if (info) info.textContent = `Live rate: 1 USD = ${usdToCadRate.toFixed(4)} CAD`;
+            }
+          }
+        } catch (_) {}
+      })();
+
+      function detectBlockCurrency(text) {
+        if (/(?:CA\$|C\$|\bCAD\b|\bCA\b\s*[:\d$])/i.test(text)) return 'CAD';
+        return 'USD';
+      }
+
+      function convertMoneyValue(amount, fromCur, toCur) {
+        if (!toCur || toCur === 'NATIVE' || fromCur === toCur) return amount;
+        if (fromCur === 'USD' && toCur === 'CAD') return +(amount * usdToCadRate).toFixed(2);
+        if (fromCur === 'CAD' && toCur === 'USD') return +(amount / usdToCadRate).toFixed(2);
+        return amount;
+      }
+
+      function getExportEntries() {
+        const mode = document.getElementById('salesViewCurrency')?.value || 'NATIVE';
+        return lastSalesEntries.map(e => {
+          const fromCur = e.currency || 'USD';
+          if (mode === 'NATIVE' || mode === fromCur) return e;
+          return {
+            ...e,
+            currency: mode,
+            spending: convertMoneyValue(e.spending, fromCur, mode),
+            admobRevenue: convertMoneyValue(e.admobRevenue, fromCur, mode),
+            inappRevenue: convertMoneyValue(e.inappRevenue, fromCur, mode),
+            subscriptionRevenue: convertMoneyValue(e.subscriptionRevenue, fromCur, mode),
+            churn: convertMoneyValue(e.churn, fromCur, mode)
+          };
+        });
+      }
+
       const byDate = new Map();
       for (const b of blocks) {
-        const spend = extractMoney(b.text, /(?:Total\s+)?(?:Campaign|Spending|Spend)(?:\s+Spend(?:ing)?)?\s*:\s*\$?\s*([\d,]+(?:\.\d+)?)/i);
-        const admob = extractMoney(b.text, /(?:Total\s+)?AdMob(?:\s+Revenue)?\s*:\s*\$?\s*([\d,]+(?:\.\d+)?)/i);
-        const inapp = extractMoney(b.text, /(?:Total\s+)?In-?apps?(?:\s+Revenue)?\s*:\s*\$?\s*([\d,]+(?:\.\d+)?)/i);
-        const subs = extractMoney(b.text, /(?:Total\s+)?Subscriptions?(?:\s+Revenue)?\s*:\s*\$?\s*([\d,]+(?:\.\d+)?)/i);
-        let churn = extractMoney(b.text, /(?:Total\s+)?(?:Churn|Refunds?)(?:\s*\(refunds\))?\s*:\s*-?\s*\$?\s*-?\s*([\d,]+(?:\.\d+)?)/i);
-        const totalProfit = extractMoney(b.text, /Total\s+Profit\s*:\s*-?\s*\$?\s*([\d,]+(?:\.\d+)?)/i);
+        const cur = detectBlockCurrency(b.text);
+        const spend = extractMoney(b.text, /(?:Total\s+)?(?:Campaign|Spending|Spend)(?:\s+Spend(?:ing)?)?\s*:\s*(?:CA\$|C\$|CAD|US\$|USD|\$)?\s*([\d,]+(?:\.\d+)?)/i);
+        const admob = extractMoney(b.text, /(?:Total\s+)?AdMob(?:\s+Revenue)?\s*:\s*(?:CA\$|C\$|CAD|US\$|USD|\$)?\s*([\d,]+(?:\.\d+)?)/i);
+        const inapp = extractMoney(b.text, /(?:Total\s+)?In-?apps?(?:\s+Revenue)?\s*:\s*(?:CA\$|C\$|CAD|US\$|USD|\$)?\s*([\d,]+(?:\.\d+)?)/i);
+        const subs = extractMoney(b.text, /(?:Total\s+)?Subscriptions?(?:\s+Revenue)?\s*:\s*(?:CA\$|C\$|CAD|US\$|USD|\$)?\s*([\d,]+(?:\.\d+)?)/i);
+        let churn = extractMoney(b.text, /(?:Total\s+)?(?:Churn|Refunds?)(?:\s*\(refunds\))?\s*:\s*-?\s*(?:CA\$|C\$|CAD|US\$|USD|\$)?\s*-?\s*([\d,]+(?:\.\d+)?)/i);
+        const totalProfit = extractMoney(b.text, /Total\s+Profit\s*:\s*-?\s*(?:CA\$|C\$|CAD|US\$|USD|\$)?\s*([\d,]+(?:\.\d+)?)/i);
 
         if (spend === null && admob === null && inapp === null) continue;
 
@@ -738,6 +791,7 @@ Translate any Roman Urdu/Hindi into clear English while preserving exact names, 
           accountId: 'company_1_account',
           marketerId: 'admin',
           projectId: 'company_1_company',
+          currency: cur,
           spending: spend ?? 0,
           admobRevenue: admob ?? 0,
           inappRevenue: inapp ?? 0,
@@ -749,6 +803,46 @@ Translate any Roman Urdu/Hindi into clear English while preserving exact names, 
       }
       return Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
     }
+
+    function renderSalesPreview() {
+      const displayEntries = getExportEntries();
+      document.getElementById('salesCount').textContent = String(displayEntries.length);
+      const rowsHtml = displayEntries.map(e => {
+        const sym = (e.currency === 'CAD') ? 'CA$' : '$';
+        const rev = e.admobRevenue + e.inappRevenue + e.subscriptionRevenue;
+        const profit = rev - e.spending - e.churn;
+        return `<tr>
+          <td style="padding:8px;border-bottom:1px solid #1f2937;">${e.date}</td>
+          <td style="padding:8px;border-bottom:1px solid #1f2937;"><span style="padding:2px 7px;border-radius:999px;font-size:0.75rem;font-weight:700;background:#1e293b;color:${e.currency === 'CAD' ? '#f59e0b' : '#38bdf8'};">${e.currency || 'USD'}</span></td>
+          <td style="padding:8px;border-bottom:1px solid #1f2937;">${sym}${e.spending.toFixed(2)}</td>
+          <td style="padding:8px;border-bottom:1px solid #1f2937;">${sym}${e.admobRevenue.toFixed(2)}</td>
+          <td style="padding:8px;border-bottom:1px solid #1f2937;">${sym}${e.inappRevenue.toFixed(2)}</td>
+          <td style="padding:8px;border-bottom:1px solid #1f2937;">${sym}${e.subscriptionRevenue.toFixed(2)}</td>
+          <td style="padding:8px;border-bottom:1px solid #1f2937;">${sym}${e.churn.toFixed(2)}</td>
+          <td style="padding:8px;border-bottom:1px solid #1f2937;color:#10b981;font-weight:700;">${sym}${profit.toFixed(2)}</td>
+        </tr>`;
+      }).join('');
+
+      document.getElementById('salesPreview').innerHTML = `
+        <table style="width:100%;border-collapse:collapse;font-size:0.88rem;text-align:left;">
+          <thead>
+            <tr style="color:#9ca3af;border-bottom:1px solid #334155;">
+              <th style="padding:8px;">Date</th>
+              <th style="padding:8px;">Currency</th>
+              <th style="padding:8px;">Campaign</th>
+              <th style="padding:8px;">AdMob</th>
+              <th style="padding:8px;">In-app</th>
+              <th style="padding:8px;">Subs</th>
+              <th style="padding:8px;">Churn</th>
+              <th style="padding:8px;">Profit</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      `;
+    }
+
+    document.getElementById('salesViewCurrency')?.addEventListener('change', renderSalesPreview);
 
     document.getElementById('extractSalesBtn').addEventListener('click', () => {
       hideError();
@@ -762,51 +856,21 @@ Translate any Roman Urdu/Hindi into clear English while preserving exact names, 
         return showError('No matching entries found. Expected lines like "Campaign: $272", "AdMob Revenue: $103.54", "In-app Revenue: $669.81".');
       }
 
-      document.getElementById('salesCount').textContent = String(lastSalesEntries.length);
-      const rowsHtml = lastSalesEntries.map(e => {
-        const rev = e.admobRevenue + e.inappRevenue + e.subscriptionRevenue;
-        const profit = rev - e.spending - e.churn;
-        return `<tr>
-          <td style="padding:8px;border-bottom:1px solid #1f2937;">${e.date}</td>
-          <td style="padding:8px;border-bottom:1px solid #1f2937;">$${e.spending.toFixed(2)}</td>
-          <td style="padding:8px;border-bottom:1px solid #1f2937;">$${e.admobRevenue.toFixed(2)}</td>
-          <td style="padding:8px;border-bottom:1px solid #1f2937;">$${e.inappRevenue.toFixed(2)}</td>
-          <td style="padding:8px;border-bottom:1px solid #1f2937;">$${e.subscriptionRevenue.toFixed(2)}</td>
-          <td style="padding:8px;border-bottom:1px solid #1f2937;">$${e.churn.toFixed(2)}</td>
-          <td style="padding:8px;border-bottom:1px solid #1f2937;color:#10b981;font-weight:700;">$${profit.toFixed(2)}</td>
-        </tr>`;
-      }).join('');
-
-      document.getElementById('salesPreview').innerHTML = `
-        <table style="width:100%;border-collapse:collapse;font-size:0.88rem;text-align:left;">
-          <thead>
-            <tr style="color:#9ca3af;border-bottom:1px solid #334155;">
-              <th style="padding:8px;">Date</th>
-              <th style="padding:8px;">Campaign</th>
-              <th style="padding:8px;">AdMob</th>
-              <th style="padding:8px;">In-app</th>
-              <th style="padding:8px;">Subs</th>
-              <th style="padding:8px;">Churn</th>
-              <th style="padding:8px;">Profit</th>
-            </tr>
-          </thead>
-          <tbody>${rowsHtml}</tbody>
-        </table>
-      `;
+      renderSalesPreview();
       const salesCard = document.getElementById('salesCard');
       salesCard.style.display = 'block';
       salesCard.scrollIntoView({ behavior: 'smooth' });
     });
 
     document.getElementById('copySalesJsonBtn').addEventListener('click', async () => {
-      await navigator.clipboard.writeText(JSON.stringify(lastSalesEntries, null, 2));
+      await navigator.clipboard.writeText(JSON.stringify(getExportEntries(), null, 2));
       const btn = document.getElementById('copySalesJsonBtn');
       btn.textContent = 'Copied!';
       setTimeout(() => (btn.textContent = 'Copy JSON'), 1500);
     });
 
     document.getElementById('downloadSalesJsonBtn').addEventListener('click', () => {
-      const blob = new Blob([JSON.stringify(lastSalesEntries, null, 2)], { type: 'application/json' });
+      const blob = new Blob([JSON.stringify(getExportEntries(), null, 2)], { type: 'application/json' });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
       a.download = `${loadedFileName}-sales-entries.json`;
