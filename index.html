@@ -700,6 +700,50 @@ Translate any Roman Urdu/Hindi into clear English while preserving exact names, 
       return `${y}-${m}-${d}`;
     }
 
+    let usdToCadRate = 1.40;
+    (async () => {
+      try {
+        const fxRes = await fetch('https://open.er-api.com/v6/latest/USD');
+        if (fxRes.ok) {
+          const fx = await fxRes.json();
+          if (fx && fx.rates && typeof fx.rates.CAD === 'number') {
+            usdToCadRate = fx.rates.CAD;
+            const info = document.getElementById('fxRateInfo');
+            if (info) info.textContent = `Live rate: 1 USD = ${usdToCadRate.toFixed(4)} CAD`;
+          }
+        }
+      } catch (_) {}
+    })();
+
+    function detectBlockCurrency(text) {
+      if (/(?:CA\$|C\$|\bCAD\b|\bCA\b\s*[:\d$])/i.test(text)) return 'CAD';
+      return 'USD';
+    }
+
+    function convertMoneyValue(amount, fromCur, toCur) {
+      if (!toCur || toCur === 'NATIVE' || fromCur === toCur) return amount;
+      if (fromCur === 'USD' && toCur === 'CAD') return +(amount * usdToCadRate).toFixed(2);
+      if (fromCur === 'CAD' && toCur === 'USD') return +(amount / usdToCadRate).toFixed(2);
+      return amount;
+    }
+
+    function getExportEntries() {
+      const mode = document.getElementById('salesViewCurrency')?.value || 'NATIVE';
+      return lastSalesEntries.map(e => {
+        const fromCur = e.currency || 'USD';
+        if (mode === 'NATIVE' || mode === fromCur) return e;
+        return {
+          ...e,
+          currency: mode,
+          spending: convertMoneyValue(e.spending, fromCur, mode),
+          admobRevenue: convertMoneyValue(e.admobRevenue, fromCur, mode),
+          inappRevenue: convertMoneyValue(e.inappRevenue, fromCur, mode),
+          subscriptionRevenue: convertMoneyValue(e.subscriptionRevenue, fromCur, mode),
+          churn: convertMoneyValue(e.churn, fromCur, mode)
+        };
+      });
+    }
+
     function extractSalesEntries(chatText) {
       const lines = chatText.split(/\r?\n/);
       const blocks = [];
@@ -720,50 +764,6 @@ Translate any Roman Urdu/Hindi into clear English while preserving exact names, 
       }
       if (currentLines.length > 0) {
         blocks.push({ date: currentDate, text: currentLines.join('\n') });
-      }
-
-      let usdToCadRate = 1.40;
-      (async () => {
-        try {
-          const fxRes = await fetch('https://open.er-api.com/v6/latest/USD');
-          if (fxRes.ok) {
-            const fx = await fxRes.json();
-            if (fx && fx.rates && typeof fx.rates.CAD === 'number') {
-              usdToCadRate = fx.rates.CAD;
-              const info = document.getElementById('fxRateInfo');
-              if (info) info.textContent = `Live rate: 1 USD = ${usdToCadRate.toFixed(4)} CAD`;
-            }
-          }
-        } catch (_) {}
-      })();
-
-      function detectBlockCurrency(text) {
-        if (/(?:CA\$|C\$|\bCAD\b|\bCA\b\s*[:\d$])/i.test(text)) return 'CAD';
-        return 'USD';
-      }
-
-      function convertMoneyValue(amount, fromCur, toCur) {
-        if (!toCur || toCur === 'NATIVE' || fromCur === toCur) return amount;
-        if (fromCur === 'USD' && toCur === 'CAD') return +(amount * usdToCadRate).toFixed(2);
-        if (fromCur === 'CAD' && toCur === 'USD') return +(amount / usdToCadRate).toFixed(2);
-        return amount;
-      }
-
-      function getExportEntries() {
-        const mode = document.getElementById('salesViewCurrency')?.value || 'NATIVE';
-        return lastSalesEntries.map(e => {
-          const fromCur = e.currency || 'USD';
-          if (mode === 'NATIVE' || mode === fromCur) return e;
-          return {
-            ...e,
-            currency: mode,
-            spending: convertMoneyValue(e.spending, fromCur, mode),
-            admobRevenue: convertMoneyValue(e.admobRevenue, fromCur, mode),
-            inappRevenue: convertMoneyValue(e.inappRevenue, fromCur, mode),
-            subscriptionRevenue: convertMoneyValue(e.subscriptionRevenue, fromCur, mode),
-            churn: convertMoneyValue(e.churn, fromCur, mode)
-          };
-        });
       }
 
       const byDate = new Map();
