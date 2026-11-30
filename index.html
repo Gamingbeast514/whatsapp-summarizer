@@ -350,13 +350,21 @@
       <div class="output-header">
         <div>
           <strong style="font-size: 1.1rem;">Sales Insights Export (<span id="salesCount">0</span> entries)</strong>
-          <div style="font-size:0.8rem;color:#9ca3af;margin-top:4px;">Earning dates auto-adjusted &minus;1 day (messages sent on day N record day N&minus;1 earnings)</div>
+          <div style="font-size:0.8rem;color:#9ca3af;margin-top:4px;">DD/MM/YYYY format &middot; Explicit body date or report timestamp &minus;1 day</div>
         </div>
         <div class="output-actions" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <div style="display:flex;align-items:center;gap:6px;">
+            <span style="font-size:0.8rem;color:#9ca3af;">From:</span>
+            <input type="date" id="salesFromDate" style="width:auto;padding:6px 10px;font-size:0.85rem;color-scheme:dark;" />
+          </div>
+          <select id="salesMonthFilter" style="width:auto;padding:7px 10px;font-size:0.85rem;">
+            <option value="all">All Months</option>
+          </select>
           <button type="button" class="btn btn-secondary" id="copySalesJsonBtn">Copy JSON</button>
           <button type="button" class="btn" id="downloadSalesJsonBtn">Download entries.json</button>
         </div>
       </div>
+      <div id="salesMonthlyPreview" style="overflow-x: auto; margin-bottom: 16px;"></div>
       <div id="salesPreview" style="overflow-x: auto;"></div>
     </div>
 
@@ -463,15 +471,15 @@
     }
 
     function parseDateFromLine(line) {
-      const m = line.match(/^\[?(\d{1,2})\/(\d{1,2})\/(\d{2,4}),\s+\d{1,2}:\d{2}/);
+      const m = line.match(/^\[?(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4}),[\s\u202f\u00a0]+\d{1,2}:\d{2}/);
       if (!m) return null;
-      let a = parseInt(m[1], 10);
-      let b = parseInt(m[2], 10);
+      const a = parseInt(m[1], 10);
+      const b = parseInt(m[2], 10);
       let y = parseInt(m[3], 10);
       if (y < 100) y += 2000;
-      // WhatsApp exports on US/Android typically use M/D/YY; if first number > 12 it's D/M/YY
-      let month = a, day = b;
-      if (a > 12) { day = a; month = b; }
+      // System format is DD/MM/YYYY (date/month/year); only swap if second > 12 and first <= 12
+      let day = a, month = b;
+      if (b > 12 && a <= 12) { month = a; day = b; }
       return new Date(y, month - 1, day);
     }
 
@@ -681,12 +689,8 @@ Translate any Roman Urdu/Hindi into clear English while preserving exact names, 
 
     // --- Revenue Data Extractor & JSON Exporter ---
     let lastSalesEntries = [];
-
-    function extractMoney(text, regex) {
-      const m = text.match(regex);
-      if (!m) return null;
-      return parseFloat(m[1].replace(/,/g, ''));
-    }
+    const MONTH_MAP = { jan:1, feb:2, mar:3, apr:4, may:5, jun:6, jul:7, aug:8, sep:9, sept:9, oct:10, nov:11, dec:12 };
+    const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
     function formatIsoDate(dt) {
       const y = dt.getFullYear();
@@ -695,54 +699,91 @@ Translate any Roman Urdu/Hindi into clear English while preserving exact names, 
       return `${y}-${m}-${d}`;
     }
 
-    // Reports are shared the next day: a message sent on day D records day (D - 1) earnings.
+    function formatDmy(iso) {
+      const [y, m, d] = iso.split('-');
+      return `${d}-${m}-${y}`;
+    }
+
+    // Reports without an explicit date inside the message body record day (D - 1) earnings.
     function toEarningDate(reportDt) {
       const prev = new Date(reportDt.getFullYear(), reportDt.getMonth(), reportDt.getDate() - 1);
       return formatIsoDate(prev);
     }
 
+    function extractExplicitBodyDate(body, fallbackYear) {
+      const mNum = body.match(/(?:^|\n)\s*(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})\b/);
+      if (mNum) {
+        let a = parseInt(mNum[1], 10), b = parseInt(mNum[2], 10), y = parseInt(mNum[3], 10);
+        if (y < 100) y += 2000;
+        let day = a, month = b;
+        if (b > 12 && a <= 12) { month = a; day = b; }
+        return formatIsoDate(new Date(y, month - 1, day));
+      }
+      const mWord = body.match(/(?:^|\n)\s*(\d{1,2})\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:\s+(\d{2,4}))?\b/i);
+      if (mWord) {
+        const day = parseInt(mWord[1], 10);
+        const month = MONTH_MAP[mWord[2].slice(0, 3).toLowerCase()];
+        let y = mWord[3] ? parseInt(mWord[3], 10) : fallbackYear;
+        if (y < 100) y += 2000;
+        return formatIsoDate(new Date(y, month - 1, day));
+      }
+      return null;
+    }
+
+    function extractMoneyField(text, labelPattern, allowNegative = false) {
+      const re = new RegExp('(?:^|\\n)\\s*' + labelPattern + '\\s*:\\s*(?:(zero|nil|none)|([+\\-]?)\\s*(?:CA\\$|C\\$|CAD|US\\$|USD|\\$)?\\s*([+\\-]?)\\s*([\\d,]+(?:\\.\\d+)?)\\s*(?:CA\\$|C\\$|CAD|US\\$|USD|\\$)?)', 'i');
+      const m = text.match(re);
+      if (!m) return null;
+      if (m[1]) return 0;
+      const val = parseFloat(m[4].replace(/,/g, ''));
+      if (isNaN(val)) return null;
+      const neg = (m[2] === '-' || m[3] === '-');
+      return allowNegative && neg ? -val : val;
+    }
+
     function extractSalesEntries(chatText) {
       const lines = chatText.split(/\r?\n/);
-      const blocks = [];
-      let currentDate = toEarningDate(new Date());
-      let currentLines = [];
+      const messages = [];
+      let curMsg = null;
 
       for (const line of lines) {
         const dt = parseDateFromLine(line);
         if (dt && !isNaN(dt.getTime())) {
-          if (currentLines.length > 0) {
-            blocks.push({ date: currentDate, text: currentLines.join('\n') });
-          }
-          currentDate = toEarningDate(dt);
-          currentLines = [line];
+          if (curMsg) messages.push(curMsg);
+          const bodyStart = line.replace(/^\[?\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4},[\s\u202f\u00a0]+\d{1,2}:\d{2}(?::\d{2})?[\s\u202f\u00a0]*(?:am|pm|AM|PM)?\]?[\s\u202f\u00a0]*-[\s\u202f\u00a0]*[^:]+:[\s\u202f\u00a0]*/, '');
+          curMsg = { msgDate: dt, lines: [bodyStart] };
+        } else if (curMsg) {
+          curMsg.lines.push(line);
         } else {
-          currentLines.push(line);
+          curMsg = { msgDate: new Date(), lines: [line] };
         }
       }
-      if (currentLines.length > 0) {
-        blocks.push({ date: currentDate, text: currentLines.join('\n') });
-      }
+      if (curMsg) messages.push(curMsg);
 
       const byDate = new Map();
-      for (const b of blocks) {
-        const spend = extractMoney(b.text, /(?:Total\s+)?(?:Campaign|Spending|Spend)(?:\s+Spend(?:ing)?)?\s*:\s*(?:CA\$|C\$|CAD|US\$|USD|\$)?\s*([\d,]+(?:\.\d+)?)/i);
-        const admob = extractMoney(b.text, /(?:Total\s+)?AdMob(?:\s+Revenue)?\s*:\s*(?:CA\$|C\$|CAD|US\$|USD|\$)?\s*([\d,]+(?:\.\d+)?)/i);
-        const inapp = extractMoney(b.text, /(?:Total\s+)?In-?apps?(?:\s+Revenue)?\s*:\s*(?:CA\$|C\$|CAD|US\$|USD|\$)?\s*([\d,]+(?:\.\d+)?)/i);
-        const subs = extractMoney(b.text, /(?:Total\s+)?Subscriptions?(?:\s+Revenue)?\s*:\s*(?:CA\$|C\$|CAD|US\$|USD|\$)?\s*([\d,]+(?:\.\d+)?)/i);
-        let churn = extractMoney(b.text, /(?:Total\s+)?(?:Churn|Refunds?)(?:\s*\(refunds\))?\s*:\s*-?\s*(?:CA\$|C\$|CAD|US\$|USD|\$)?\s*-?\s*([\d,]+(?:\.\d+)?)/i);
-        const totalProfit = extractMoney(b.text, /Total\s+Profit\s*:\s*-?\s*(?:CA\$|C\$|CAD|US\$|USD|\$)?\s*([\d,]+(?:\.\d+)?)/i);
+      for (const m of messages) {
+        const body = m.lines.join('\n');
+        const spend = extractMoneyField(body, '(?:Total\\s+)?(?:Campaign|Camapign|Spending|Spend)(?:\\s+Spend(?:ing)?)?');
+        const admob = extractMoneyField(body, '(?:Total\\s+)?AdMob(?:\\s+Revenue)?');
+        const inapp = extractMoneyField(body, '(?:Total\\s+)?In[\\s\\-]?apps?(?:\\s+(?:Revenue|Purchases?))?');
+        const subs = extractMoneyField(body, '(?:Total\\s+)?Subscriptions?(?:\\s+Revenue)?');
+        let churn = extractMoneyField(body, '(?:Total\\s+)?(?:Churn|Refunds?)(?:\\s*\\(refunds\\))?');
+        const totalProfit = extractMoneyField(body, '(?:Total\\s+)?Profit', true);
 
         if (spend === null && admob === null && inapp === null) continue;
+        const metricCount = [spend, admob, inapp, subs].filter(x => x !== null).length;
+        if (metricCount < 2) continue;
 
         const rev = (admob ?? 0) + (inapp ?? 0) + (subs ?? 0);
         if (churn === null && totalProfit !== null) {
           const implied = +(rev - (spend ?? 0) - totalProfit).toFixed(2);
-          if (implied > 0.009) churn = implied;
+          if (implied > 1.0) churn = implied;
         }
 
-        byDate.set(b.date, {
-          id: `${b.date}_company_company`,
-          date: b.date,
+        const earningDate = extractExplicitBodyDate(body, m.msgDate.getFullYear()) || toEarningDate(m.msgDate);
+        byDate.set(earningDate, {
+          id: `${earningDate}_company_company`,
+          date: earningDate,
           companyId: 'company_1',
           accountId: 'company_1_account',
           marketerId: 'admin',
@@ -759,27 +800,113 @@ Translate any Roman Urdu/Hindi into clear English while preserving exact names, 
       return Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
     }
 
+    function getFilteredSalesEntries() {
+      const fromDate = document.getElementById('salesFromDate')?.value || '';
+      const monthFilter = document.getElementById('salesMonthFilter')?.value || 'all';
+      return lastSalesEntries.filter(e => {
+        if (fromDate && e.date < fromDate) return false;
+        if (monthFilter !== 'all' && !e.date.startsWith(monthFilter)) return false;
+        return true;
+      });
+    }
+
+    function populateMonthFilter() {
+      const fromDate = document.getElementById('salesFromDate')?.value || '';
+      const base = lastSalesEntries.filter(e => !fromDate || e.date >= fromDate);
+      const counts = new Map();
+      for (const e of base) {
+        const ym = e.date.slice(0, 7);
+        counts.set(ym, (counts.get(ym) || 0) + 1);
+      }
+      const sel = document.getElementById('salesMonthFilter');
+      const prev = sel.value || 'all';
+      const opts = ['<option value="all">All Months (' + base.length + 'd)</option>'];
+      for (const [ym, cnt] of counts.entries()) {
+        const [y, m] = ym.split('-');
+        opts.push(`<option value="${ym}">${MONTH_NAMES[parseInt(m, 10) - 1]} ${y} (${cnt}d)</option>`);
+      }
+      sel.innerHTML = opts.join('');
+      if ([...counts.keys(), 'all'].includes(prev)) sel.value = prev;
+    }
+
     function renderSalesPreview() {
-      document.getElementById('salesCount').textContent = String(lastSalesEntries.length);
-      const rowsHtml = lastSalesEntries.map(e => {
+      const filtered = getFilteredSalesEntries();
+      document.getElementById('salesCount').textContent = String(filtered.length);
+
+      // Monthly rollup table
+      const monthlyMap = new Map();
+      for (const e of filtered) {
+        const ym = e.date.slice(0, 7);
+        if (!monthlyMap.has(ym)) {
+          monthlyMap.set(ym, { ym, days: 0, spend: 0, admob: 0, inapp: 0, subs: 0, churn: 0 });
+        }
+        const m = monthlyMap.get(ym);
+        m.days++;
+        m.spend += e.spending;
+        m.admob += e.admobRevenue;
+        m.inapp += e.inappRevenue;
+        m.subs += e.subscriptionRevenue;
+        m.churn += e.churn;
+      }
+
+      const monthRowsHtml = Array.from(monthlyMap.values()).map(m => {
+        const [y, mo] = m.ym.split('-');
+        const label = `${MONTH_NAMES[parseInt(mo, 10) - 1]} ${y}`;
+        const rev = m.admob + m.inapp + m.subs;
+        const profit = rev - m.spend - m.churn;
+        const color = profit >= 0 ? '#10b981' : '#f87171';
+        return `<tr>
+          <td style="padding:8px;border-bottom:1px solid #1f2937;font-weight:700;">${label}</td>
+          <td style="padding:8px;border-bottom:1px solid #1f2937;">${m.days}</td>
+          <td style="padding:8px;border-bottom:1px solid #1f2937;">$${m.spend.toFixed(2)}</td>
+          <td style="padding:8px;border-bottom:1px solid #1f2937;">$${m.admob.toFixed(2)}</td>
+          <td style="padding:8px;border-bottom:1px solid #1f2937;">$${m.inapp.toFixed(2)}</td>
+          <td style="padding:8px;border-bottom:1px solid #1f2937;">$${m.subs.toFixed(2)}</td>
+          <td style="padding:8px;border-bottom:1px solid #1f2937;">$${m.churn.toFixed(2)}</td>
+          <td style="padding:8px;border-bottom:1px solid #1f2937;color:${color};font-weight:700;">${profit < 0 ? '-$' : '$'}${Math.abs(profit).toFixed(2)}</td>
+        </tr>`;
+      }).join('');
+
+      document.getElementById('salesMonthlyPreview').innerHTML = `
+        <div style="font-size:0.85rem;font-weight:700;color:#e5e7eb;margin-bottom:6px;">Monthly Summary</div>
+        <table style="width:100%;border-collapse:collapse;font-size:0.86rem;text-align:left;background:#0f172a;border-radius:8px;">
+          <thead>
+            <tr style="color:#9ca3af;border-bottom:1px solid #334155;">
+              <th style="padding:8px;">Month</th>
+              <th style="padding:8px;">Days</th>
+              <th style="padding:8px;">Campaign</th>
+              <th style="padding:8px;">AdMob</th>
+              <th style="padding:8px;">In-app</th>
+              <th style="padding:8px;">Subs</th>
+              <th style="padding:8px;">Churn</th>
+              <th style="padding:8px;">Profit</th>
+            </tr>
+          </thead>
+          <tbody>${monthRowsHtml}</tbody>
+        </table>
+      `;
+
+      const rowsHtml = filtered.map(e => {
         const rev = e.admobRevenue + e.inappRevenue + e.subscriptionRevenue;
         const profit = rev - e.spending - e.churn;
+        const color = profit >= 0 ? '#10b981' : '#f87171';
         return `<tr>
-          <td style="padding:8px;border-bottom:1px solid #1f2937;">${e.date}</td>
+          <td style="padding:8px;border-bottom:1px solid #1f2937;font-variant-numeric:tabular-nums;">${formatDmy(e.date)}</td>
           <td style="padding:8px;border-bottom:1px solid #1f2937;">$${e.spending.toFixed(2)}</td>
           <td style="padding:8px;border-bottom:1px solid #1f2937;">$${e.admobRevenue.toFixed(2)}</td>
           <td style="padding:8px;border-bottom:1px solid #1f2937;">$${e.inappRevenue.toFixed(2)}</td>
           <td style="padding:8px;border-bottom:1px solid #1f2937;">$${e.subscriptionRevenue.toFixed(2)}</td>
           <td style="padding:8px;border-bottom:1px solid #1f2937;">$${e.churn.toFixed(2)}</td>
-          <td style="padding:8px;border-bottom:1px solid #1f2937;color:#10b981;font-weight:700;">$${profit.toFixed(2)}</td>
+          <td style="padding:8px;border-bottom:1px solid #1f2937;color:${color};font-weight:700;">${profit < 0 ? '-$' : '$'}${Math.abs(profit).toFixed(2)}</td>
         </tr>`;
       }).join('');
 
       document.getElementById('salesPreview').innerHTML = `
+        <div style="font-size:0.85rem;font-weight:700;color:#e5e7eb;margin-bottom:6px;">Date-wise Entries (DD-MM-YYYY)</div>
         <table style="width:100%;border-collapse:collapse;font-size:0.88rem;text-align:left;">
           <thead>
             <tr style="color:#9ca3af;border-bottom:1px solid #334155;">
-              <th style="padding:8px;">Date</th>
+              <th style="padding:8px;">Date (DD-MM-YYYY)</th>
               <th style="padding:8px;">Campaign</th>
               <th style="padding:8px;">AdMob</th>
               <th style="padding:8px;">In-app</th>
@@ -793,6 +920,12 @@ Translate any Roman Urdu/Hindi into clear English while preserving exact names, 
       `;
     }
 
+    document.getElementById('salesFromDate').addEventListener('change', () => {
+      populateMonthFilter();
+      renderSalesPreview();
+    });
+    document.getElementById('salesMonthFilter').addEventListener('change', renderSalesPreview);
+
     document.getElementById('extractSalesBtn').addEventListener('click', () => {
       hideError();
       const chatText = activeMode === 'file' ? loadedChatText : pasteInput.value.trim();
@@ -805,6 +938,11 @@ Translate any Roman Urdu/Hindi into clear English while preserving exact names, 
         return showError('No matching entries found. Expected lines like "Campaign: $272", "AdMob Revenue: $103.54", "In-app Revenue: $669.81".');
       }
 
+      const fromInput = document.getElementById('salesFromDate');
+      if (!fromInput.value) {
+        fromInput.value = lastSalesEntries.some(e => e.date === '2026-07-22') ? '2026-07-22' : lastSalesEntries[0].date;
+      }
+      populateMonthFilter();
       renderSalesPreview();
       const salesCard = document.getElementById('salesCard');
       salesCard.style.display = 'block';
@@ -812,14 +950,14 @@ Translate any Roman Urdu/Hindi into clear English while preserving exact names, 
     });
 
     document.getElementById('copySalesJsonBtn').addEventListener('click', async () => {
-      await navigator.clipboard.writeText(JSON.stringify(lastSalesEntries, null, 2));
+      await navigator.clipboard.writeText(JSON.stringify(getFilteredSalesEntries(), null, 2));
       const btn = document.getElementById('copySalesJsonBtn');
       btn.textContent = 'Copied!';
       setTimeout(() => (btn.textContent = 'Copy JSON'), 1500);
     });
 
     document.getElementById('downloadSalesJsonBtn').addEventListener('click', () => {
-      const blob = new Blob([JSON.stringify(lastSalesEntries, null, 2)], { type: 'application/json' });
+      const blob = new Blob([JSON.stringify(getFilteredSalesEntries(), null, 2)], { type: 'application/json' });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
       a.download = `${loadedFileName}-sales-entries.json`;
