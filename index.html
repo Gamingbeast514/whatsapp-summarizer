@@ -348,7 +348,10 @@
 
     <div class="card" id="salesCard" style="display: none;">
       <div class="output-header">
-        <strong style="font-size: 1.1rem;">Sales Insights Export (<span id="salesCount">0</span> entries)</strong>
+        <div>
+          <strong style="font-size: 1.1rem;">Sales Insights Export (<span id="salesCount">0</span> entries)</strong>
+          <div style="font-size:0.8rem;color:#9ca3af;margin-top:4px;">Earning dates auto-adjusted &minus;1 day (messages sent on day N record day N&minus;1 earnings)</div>
+        </div>
         <div class="output-actions" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
           <button type="button" class="btn btn-secondary" id="copySalesJsonBtn">Copy JSON</button>
           <button type="button" class="btn" id="downloadSalesJsonBtn">Download entries.json</button>
@@ -692,10 +695,16 @@ Translate any Roman Urdu/Hindi into clear English while preserving exact names, 
       return `${y}-${m}-${d}`;
     }
 
+    // Reports are shared the next day: a message sent on day D records day (D - 1) earnings.
+    function toEarningDate(reportDt) {
+      const prev = new Date(reportDt.getFullYear(), reportDt.getMonth(), reportDt.getDate() - 1);
+      return formatIsoDate(prev);
+    }
+
     function extractSalesEntries(chatText) {
       const lines = chatText.split(/\r?\n/);
       const blocks = [];
-      let currentDate = formatIsoDate(new Date());
+      let currentDate = toEarningDate(new Date());
       let currentLines = [];
 
       for (const line of lines) {
@@ -704,7 +713,7 @@ Translate any Roman Urdu/Hindi into clear English while preserving exact names, 
           if (currentLines.length > 0) {
             blocks.push({ date: currentDate, text: currentLines.join('\n') });
           }
-          currentDate = formatIsoDate(dt);
+          currentDate = toEarningDate(dt);
           currentLines = [line];
         } else {
           currentLines.push(line);
