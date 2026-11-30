@@ -529,6 +529,47 @@
       }));
     }
 
+    // Strip noise (<Media omitted>, deleted lines, verbose timestamps) to cut AI input tokens by ~55%
+    function compressChatForAi(rawText) {
+      const out = [];
+      for (let line of rawText.split(/\r?\n/)) {
+        if (!line.trim()) continue;
+        if (/Messages and calls are end-to-end encrypted/i.test(line)) continue;
+        if (/:\s*<Media omitted>\s*$/i.test(line)) continue;
+        if (/:\s*(?:You deleted this message|This message was deleted)\.?\s*$/i.test(line)) continue;
+        line = line.replace(/\s*<This message was edited>\s*/gi, '');
+        line = line.replace(
+          /^\[?(\d{1,2}[\/\-]\d{1,2})(?:[\/\-]\d{2,4})?,[\s\u202f\u00a0]+\d{1,2}:\d{2}(?::\d{2})?[\s\u202f\u00a0]*(?:am|pm|AM|PM)?\]?[\s\u202f\u00a0]*-[\s\u202f\u00a0]*/,
+          '[$1] '
+        );
+        if (/^\[\d{1,2}[\/\-]\d{1,2}\]\s*[^:]+:\s*$/.test(line)) continue;
+        out.push(line);
+      }
+      return out.join('\n');
+    }
+
+    async function hashPromptKey(model, prompt) {
+      const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(model + '::' + prompt));
+      return Array.from(new Uint8Array(buf)).slice(0, 12).map(b => b.toString(16).padStart(2, '0')).join('');
+    }
+
+    function readAiLocalCache(key) {
+      try {
+        const map = JSON.parse(localStorage.getItem('wa_ai_summary_cache_v1') || '{}');
+        return map[key] || null;
+      } catch (_) { return null; }
+    }
+
+    function writeAiLocalCache(key, text) {
+      try {
+        const map = JSON.parse(localStorage.getItem('wa_ai_summary_cache_v1') || '{}');
+        const keys = Object.keys(map);
+        if (keys.length >= 40) delete map[keys[0]];
+        map[key] = text;
+        localStorage.setItem('wa_ai_summary_cache_v1', JSON.stringify(map));
+      } catch (_) {}
+    }
+
     function splitIntoChunks(text, maxChars = 18000) {
       if (text.length <= maxChars) return [text];
       const lines = text.split('\n');
@@ -547,6 +588,10 @@
     }
 
     async function callWorker(model, prompt, headers) {
+      const cacheKey = await hashPromptKey(model, prompt);
+      const localHit = readAiLocalCache(cacheKey);
+      if (localHit) return localHit;
+
       const response = await fetch(WORKER_URL, {
         method: 'POST',
         headers,
@@ -562,6 +607,7 @@
       }
       const markdown = data.candidates?.[0]?.content?.parts?.[0]?.text;
       if (!markdown) throw new Error('No summary returned by the model.');
+      writeAiLocalCache(cacheKey, markdown);
       return markdown;
     }
 
@@ -620,8 +666,10 @@ Translate any Roman Urdu/Hindi into clear English while preserving exact names, 
 
           for (let i = 0; i < groups.length; i++) {
             const group = groups[i];
+            const cleanedGroup = compressChatForAi(group.text);
+            if (!cleanedGroup.trim()) continue;
             summarizeBtn.textContent = `Summarizing ${group.label} (${i + 1}/${groups.length})...`;
-            const chunks = splitIntoChunks(group.text, 18000);
+            const chunks = splitIntoChunks(cleanedGroup, 18000);
             const periodParts = [];
             for (let c = 0; c < chunks.length; c++) {
               const partLabel = chunks.length > 1 ? `${group.label} (Part ${c + 1}/${chunks.length})` : group.label;
@@ -637,7 +685,8 @@ Translate any Roman Urdu/Hindi into clear English while preserving exact names, 
         } else {
           summarizeBtn.textContent = 'Summarizing...';
           const instruction = getPromptInstruction();
-          const chunks = splitIntoChunks(chatText, 18000);
+          const cleanedChat = compressChatForAi(chatText);
+          const chunks = splitIntoChunks(cleanedChat, 18000);
           const parts = [];
           for (let c = 0; c < chunks.length; c++) {
             if (chunks.length > 1) {
